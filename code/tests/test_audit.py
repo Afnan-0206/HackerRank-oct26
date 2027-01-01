@@ -944,7 +944,7 @@ def test_pydantic_schema_validation_model_layer():
 
 
 # 27. Test Multi-Provider Fallback Cascade and Hard Quota Recovery
-def test_multi_provider_fallback_cascade_and_quota_recovery(tmp_path):
+def test_multi_provider_fallback_cascade_and_quota_recovery(tmp_path, monkeypatch):
     try:
         from code.model_layer import ModelLayer
     except (ImportError, ValueError):
@@ -952,20 +952,28 @@ def test_multi_provider_fallback_cascade_and_quota_recovery(tmp_path):
     from unittest.mock import patch
     import time
 
+    # Explicit synthetic configuration belongs only to this mocked test.
+    # SDK clients are lazy and all reachable provider methods are patched below.
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("LLM_MODEL", "gemini-2.5-flash")
+    monkeypatch.setenv("GEMINI_API_KEY", "synthetic-config-only")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     # Use isolated temporary cache directory to preserve production intent_cache.json
     ml = ModelLayer(cache_dir=str(tmp_path))
 
     # 1. Verification of default cascade ends with deterministic
     cascade = ml.get_fallback_cascade()
-    assert cascade[-1][0] == "deterministic"
+    assert [provider for provider, _ in cascade] == ["gemini", "deterministic"]
 
     # 2. Hard quota on Gemini triggers immediate cascade to deterministic (when OpenAI unset)
     ml._exhausted_providers.clear()
     uncached_text_1 = "Please delete all my stored personal records completely."
-    with patch.object(ml, "_call_gemini_intent", side_effect=Exception("429 ResourceExhausted: requests per day limit exceeded")):
+    with patch.object(ml, "_call_gemini_intent", side_effect=Exception("429 ResourceExhausted: requests per day limit exceeded")) as mock_gemini:
         res = ml.classify_intent(uncached_text_1)
         assert res["requests_deletion"] is True
         assert "gemini" in ml._exhausted_providers
+        mock_gemini.assert_called_once()
 
     # 3. When OpenAI key is configured and Gemini is exhausted, cascade reaches OpenAI
     ml._exhausted_providers.clear()
@@ -979,14 +987,16 @@ def test_multi_provider_fallback_cascade_and_quota_recovery(tmp_path):
     with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-mock-key-for-test"}):
         cascade_with_openai = ml.get_fallback_cascade()
         provider_names = [p for p, _ in cascade_with_openai]
-        assert "openai" in provider_names
+        assert provider_names == ["gemini", "openai", "deterministic"]
 
-        with patch.object(ml, "_call_gemini_intent", side_effect=Exception("429 ResourceExhausted: daily quota exceeded")):
+        with patch.object(ml, "_call_gemini_intent", side_effect=Exception("429 ResourceExhausted: daily quota exceeded")) as mock_gemini:
             with patch.object(ml, "_call_openai_intent", return_value=(mock_openai_payload, 60, 25, 85, 0)) as mock_openai:
                 res = ml.classify_intent(uncached_text_2)
                 assert res["requests_deletion"] is True
                 assert res["language"] == "Spanish"
-                assert mock_openai.called
+                mock_gemini.assert_called_once()
+                mock_openai.assert_called_once()
+                assert "gemini" in ml._exhausted_providers
 
 
 # 28. Test Multi-Core Vectorized Batch Processing & High Throughput Equivalence

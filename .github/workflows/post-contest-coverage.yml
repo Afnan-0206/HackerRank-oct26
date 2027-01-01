@@ -1,0 +1,45 @@
+name: Offline audit regression
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: python -m pip install pandas==2.2.3 numpy==2.3.5 pymupdf==1.26.6 Pillow==13.0.0 pydantic==2.13.4 pytest==9.2.0
+      - name: Offline unit and coverage tests
+        env:
+          GEMINI_API_KEY: ""
+          OPENAI_API_KEY: ""
+          ANTHROPIC_API_KEY: ""
+          LLM_PROVIDER: deterministic
+        run: python -m pytest -q code/tests/test_audit.py code/tests/test_post_contest_coverage.py
+      - name: Reproduce historical output separately
+        env:
+          GEMINI_API_KEY: ""
+          OPENAI_API_KEY: ""
+          ANTHROPIC_API_KEY: ""
+          LLM_PROVIDER: deterministic
+        run: |
+          python code/main.py --dataset-dir dataset --output-csv "$RUNNER_TEMP/audit-output.csv" --workers 2
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import pandas as pd
+          from evaluation.validate_output import validate_output
+          path = str(Path(os.environ["RUNNER_TEMP"]) / "audit-output.csv")
+          result = validate_output(path, "dataset/deletion_requests.csv")
+          assert result["status"] == "PASS"
+          assert pd.read_csv(path).equals(pd.read_csv("output.csv")), "Historical output rows changed"
+          PY
