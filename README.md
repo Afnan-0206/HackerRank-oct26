@@ -44,3 +44,9 @@ The evaluation script is `python code/evaluation/evaluate.py`. The packaging pip
 The dataset and supplied sample labels are part of a contest, not independent production verification. Missing or malformed evidence may be skipped by the historical parser; a COMPLETE competition result is not a real-world compliance certification. Model/provider use depends on configuration and availability; don't transmit sensitive evidence to an external API without approval. Use only the included challenge data for reproducibility.
 
 Historical competition contract: [problem_statement.md](problem_statement.md). Original participant-facing README: [CHALLENGE_README.md](CHALLENGE_README.md). Implementation-specific historical results and trade-offs: [code/README.md](code/README.md). Original contest outputs, dataset, code.zip, and evaluation records are preserved.
+
+### Post-contest coverage preflight (separate from the submission)
+
+Run `python code/post_contest_coverage.py --dataset-dir /path/to/synthetic-dataset` to inspect manifest coverage without changing the dataset, submitted CSV, cached outputs, logs or packaged code. This reports each manifest source identifier as `missing`, `invalid`, `unsupported` or `parsed`. Its supported JSON snapshot/record and TXT observation formats distinguish explicit absence from zero observations. SQL, logs, PDFs, images and unsupported JSON variants remain **unsupported** in this preflight until independently validated. Unknown/missing/empty evidence is never considered proof of deletion. Even fully parsed manifest coverage does not itself establish an individual deletion outcome: its deletion conclusion remains UNKNOWN. This is not a revised competition score or a legal/compliance determination.
+
+The original competition pipeline and output contract are unchanged.
