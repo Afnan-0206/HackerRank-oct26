@@ -25,6 +25,7 @@ MAX_CASE_GAP_IDS = 20
 SAFE_ID = re.compile(r"^evidence_[0-9]{1,30}$")
 SAFE_CASE_ID = re.compile(r"^case_[0-9]{1,30}$")
 ABSENCE_STATES = {"ABSENT", "NOT_FOUND"}
+PRESENCE_STATES = {"PRESENT", "FOUND", "ACTIVE"}
 
 
 def _time(value):
@@ -57,6 +58,24 @@ def _read_bounded(root, relative):
     return path.suffix.lower(), data
 
 
+def _strict_json_loads(text):
+    def object_pairs(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key] = value
+        return result
+    def nonfinite(_):
+        raise ValueError("nonfinite JSON constant")
+    return json.loads(text, object_pairs_hook=object_pairs, parse_constant=nonfinite)
+
+
+def _valid_headers(reader, required):
+    names = reader.fieldnames or []
+    return len(set(names)) == len(names) and required.issubset(names)
+
+
 def _count_records(records):
     if not isinstance(records, list) or len(records) > MAX_OBSERVATIONS:
         raise ValueError("invalid or excessive records")
@@ -64,10 +83,13 @@ def _count_records(records):
     for record in records:
         if not isinstance(record, dict) or not isinstance(record.get("resource_id"), str) or not record["resource_id"].strip():
             raise ValueError("missing resource reference")
-        status = record.get("status", record.get("result", record.get("account_status", "")))
+        statuses = {record[key].upper() for key in ("status", "result", "account_status")
+                    if isinstance(record.get(key), str)}
         # A 'DELETED' event or missing field alone is not a direct absence observation.
-        explicit = isinstance(status, str) and status.upper() in ABSENCE_STATES
-        absent += int(explicit or record.get("status_code") == 404)
+        explicit = bool(statuses.intersection(ABSENCE_STATES)) or record.get("status_code") == 404
+        if explicit and statuses.intersection(PRESENCE_STATES):
+            raise ValueError("conflicting observation states")
+        absent += int(explicit)
     return len(records), absent
 
 
@@ -184,7 +206,9 @@ def _validate_sql(text):
                     # block coverage rather than silently disappearing.
                     if table != "snapshot_scope" or set(columns) != {"origin_system", "captured_at"}:
                         raise NotImplementedError
-                    for metadata in cursor:
+                    for metadata_idx, metadata in enumerate(cursor, 1):
+                        if metadata_idx > MAX_OBSERVATIONS:
+                            raise ValueError("too many metadata rows")
                         value = dict(zip(columns, metadata))
                         if not isinstance(value["origin_system"], str) or not value["origin_system"].strip():
                             raise ValueError("invalid snapshot metadata")
@@ -193,7 +217,7 @@ def _validate_sql(text):
                 for raw in cursor:
                     record = dict(zip(columns, raw))
                     if record.get("record_json") is not None:
-                        embedded = json.loads(record["record_json"])
+                        embedded = _strict_json_loads(record["record_json"])
                         if not isinstance(embedded, dict):
                             raise ValueError("invalid embedded record")
                         if embedded.get("resource_id") not in (None, record.get("resource_id")):
@@ -219,6 +243,7 @@ def _log_fields(text):
         if not match:
             raise NotImplementedError
         key, value = match.groups()
+        key = key.lower()
         if key in fields and fields[key] != value:
             raise ValueError("conflicting log fields")
         fields[key] = value
@@ -242,7 +267,7 @@ def _validate_log(text):
         _time(stamp[1])
         rest = stamp[2].strip()
         if rest.startswith("{"):
-            event = json.loads(rest)
+            event = _strict_json_loads(rest)
             if not isinstance(event, dict) or not isinstance(event.get("event"), str):
                 raise ValueError("invalid structured event")
         elif rest.startswith("["):
@@ -351,7 +376,7 @@ def _inspect_row(root, row, position):
         elif suffix in {".json", ".txt", ".sql", ".log"}:
             text = data.decode("utf-8")
             if suffix == ".json":
-                count, absent = _validate_json(json.loads(text))
+                count, absent = _validate_json(_strict_json_loads(text))
             elif suffix == ".txt":
                 count, absent = _validate_txt(text)
             elif suffix == ".sql":
@@ -377,7 +402,7 @@ def _inspect_row(root, row, position):
 def _inspect_manifest(root):
     _, data = _read_bounded(root, "evidence_files.csv")
     rows = csv.DictReader(io.StringIO(data.decode("utf-8")))
-    if not {"file_id", "file_path", "captured_at"}.issubset(rows.fieldnames or []):
+    if not _valid_headers(rows, {"file_id", "file_path", "captured_at"}):
         raise ValueError("missing manifest headers")
     entries = []
     dates = []
@@ -405,7 +430,7 @@ def _inspect_activity(root):
     try:
         _, raw = _read_bounded(root, "system_activity.csv")
         reader = csv.DictReader(io.StringIO(raw.decode("utf-8")))
-        if not {"activity_id", "event_time", "event_type", "resource_id", "reported_result"}.issubset(reader.fieldnames or []):
+        if not _valid_headers(reader, {"activity_id", "event_time", "event_type", "resource_id", "reported_result"}):
             raise ValueError("invalid activity headers")
         count = 0
         for row in reader:
@@ -443,7 +468,7 @@ def inspect_cases(root, entries, dates):
     try:
         _, data = _read_bounded(root, "deletion_requests.csv")
         reader = csv.DictReader(io.StringIO(data.decode("utf-8")))
-        if not {"case_id", "requested_at", "audit_at"}.issubset(reader.fieldnames or []):
+        if not _valid_headers(reader, {"case_id", "requested_at", "audit_at"}):
             raise ValueError("invalid request headers")
         cases = []
         seen = {}

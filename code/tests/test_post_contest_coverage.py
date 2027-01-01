@@ -190,3 +190,21 @@ def test_case_gap_details_are_bounded(tmp_path):
     assert case["coverage"] == "INCOMPLETE"
     assert case["gap_source_count"] == 26  # 25 absent sources plus missing activity index
     assert len(case["gap_source_ids"]) == 20
+
+def test_ambiguous_json_conflicting_statuses_and_duplicate_manifest_headers(tmp_path):
+    manifest(tmp_path, ["duplicate.json", "conflict.json", "nonfinite.json"])
+    (tmp_path / "duplicate.json").write_text(
+        '{"records":[{"resource_id":"synthetic","status":"PRESENT","status":"ABSENT"}]}'
+    )
+    (tmp_path / "conflict.json").write_text(
+        '{"records":[{"resource_id":"synthetic","status":"PRESENT","status_code":404}]}'
+    )
+    (tmp_path / "nonfinite.json").write_text('{"records":[{"resource_id":"synthetic","status":NaN}]}')
+    result = inspect_coverage(tmp_path)
+    assert [f["status"] for f in result["files"]] == ["invalid", "invalid", "invalid"]
+    assert all(f["explicit_absences"] == 0 for f in result["files"])
+    (tmp_path / "evidence_files.csv").write_text(
+        "file_id,file_path,file_path,captured_at\n"
+        "evidence_1,good.json,bad.json,2026-10-01T12:00:00Z\n"
+    )
+    assert inspect_coverage(tmp_path)["coverage"] == "UNKNOWN"
